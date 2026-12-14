@@ -12,7 +12,6 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
 main{max-width:520px;margin:0 auto;padding:28px 18px 48px}
 h1{font:600 clamp(32px,9vw,44px)/1.05 Fredoka,system-ui,sans-serif;margin:0 0 20px}
-.lede{color:var(--soft);margin:0 0 22px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -21,26 +20,20 @@ h1{font:600 clamp(32px,9vw,44px)/1.05 Fredoka,system-ui,sans-serif;margin:0 0 20
 <h1>Send me something</h1>
 
 <style>
-.device{background:#111;border-radius:18px;padding:14px 22px 14px 14px;box-shadow:0 10px 30px #0006}
-.screen{position:relative;container-type:inline-size;aspect-ratio:320/170;background:#000;border-radius:4px;overflow:hidden}
-canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
-canvas:active{cursor:grabbing}
-.cap{position:absolute;left:0;right:0;bottom:0;height:6.25cqw;background:#000;color:#fff;font:3.75cqw/6.25cqw ui-monospace,Menlo,monospace;padding:0 1.9cqw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.txt{position:absolute;inset:0;padding:1.3cqw 1.9cqw;font-family:ui-monospace,Menlo,monospace;pointer-events:none}
-.txt b{display:block;color:#00ffaa;font-weight:400;font-size:3.75cqw;line-height:1.6}
-.txt p{margin:.6cqw 0 0;color:#fff;font-size:7.5cqw;line-height:1.05;overflow-wrap:anywhere}
-.txt.small p{font-size:3.75cqw;line-height:1.25}
-.empty{position:absolute;inset:0;display:grid;place-items:center;color:#8890c8;font-size:14px;text-align:center;padding:12px;pointer-events:none}
+.device{background:#111;border-radius:18px;padding:14px 22px 14px 14px;box-shadow:0 10px 30px #0004}
+.screen{position:relative;aspect-ratio:320/170;border-radius:4px;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+canvas.photo{cursor:grab}
+canvas.photo:active{cursor:grabbing}
+.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--soft);font-size:14px;text-align:center;padding:12px;pointer-events:none}
 .hint{color:var(--soft);font-size:14px;margin:10px 0 0;display:flex;gap:12px;align-items:center}
 .hint input{flex:1;accent-color:var(--accent)}
 [hidden]{display:none!important}
 </style>
 <div class="device">
-  <div class="screen" id="screen">
+  <div class="screen">
     <canvas id="cv" width="320" height="170" aria-label="Preview of the keychain screen"></canvas>
-    <div class="empty" id="empty">Choose a photo or write a message to see it here</div>
-    <div class="txt" id="txt" hidden><b id="txtName"></b><p id="txtMsg"></p></div>
-    <div class="cap" id="cap" hidden></div>
+    <div class="empty" id="empty">Write a message or choose a photo to see it here</div>
   </div>
 </div>
 <div class="hint" id="zoomRow" hidden><span>Drag to move</span><label for="zoom">Zoom</label><input type="range" id="zoom" min="1" max="3" step="0.01" value="1"></div>
@@ -67,7 +60,7 @@ input:focus-visible,textarea:focus-visible,button:focus-visible,.pick:focus-with
     <input type="text" id="name" maxlength="30" autocomplete="given-name">
   </label>
   <label class="f"><span>Message <span style="font-weight:400;color:var(--soft)">(optional)</span></span>
-    <textarea id="msg" maxlength="120" placeholder="Say hi"></textarea>
+    <textarea id="msg" maxlength="120" placeholder="Say hi, emoji welcome"></textarea>
   </label>
   <span class="count" id="count">0 / 120</span>
   <div class="row">
@@ -81,24 +74,85 @@ input:focus-visible,textarea:focus-visible,button:focus-visible,.pick:focus-with
 
 <script>
 {
-const W = 320, H = 170, MAXMSG = 120;
+// your Google Apps Script web app URL (ends in /exec)
+const MAILBOX_URL = 'https://script.google.com/macros/s/AKfycbz85ozcxka2JhuS70EiOsvhZVJXk1kzdmt9-3xiREYPwhyITLZtM2fJZZNTmk1aWRkN/exec';
+
+const W = 320, H = 170, MAXMSG = 120, MAX_B64 = 45000;
+const BG = '#f8c8dc', BUBBLE = '#ffffff', INK = '#3b1830', ACCENT = '#d6336c';
+const FONT = 'Arial, Helvetica, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
 const $ = id => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
 const store = {
   get(k){ try { return localStorage.getItem(k) || ''; } catch { return ''; } },
   set(k, v){ try { localStorage.setItem(k, v); } catch {} }
 };
-// must match NTFY_TOPIC in settings.toml on the board
-const TOPIC = 'ana-keychain';
-
 $('name').value = store.get('name');
 
 let img = null, zoom = 1, ox = 0, oy = 0;
 
-function draw() {
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, W, H);
-  if (!img) return;
+function box(x, y, w, h, r, fill) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+// shorten to fit, keeping emoji whole
+function fit(text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  const c = Array.from(text);
+  while (c.length && ctx.measureText(c.join('') + '…').width > maxW) c.pop();
+  return c.join('') + '…';
+}
+
+function wrap(text, maxW) {
+  const lines = [];
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    if (!word) continue;
+    const trial = line ? line + ' ' + word : word;
+    if (line && ctx.measureText(trial).width > maxW) { lines.push(line); line = word; }
+    else line = trial;
+    while (ctx.measureText(line).width > maxW) {   // one very long word
+      const c = Array.from(line);
+      let cut = c.length - 1;
+      while (cut > 1 && ctx.measureText(c.slice(0, cut).join('')).width > maxW) cut--;
+      lines.push(c.slice(0, cut).join(''));
+      line = c.slice(cut).join('');
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+// text message: white speech bubble on pink, heart + name underneath
+function drawCard(name, msg) {
+  const bx = 8, by = 8, bw = W - 16, bh = 118;
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  box(bx, by, bw, bh, 14, BUBBLE);
+  ctx.beginPath(); ctx.moveTo(30, by + bh - 1); ctx.lineTo(52, by + bh - 1); ctx.lineTo(24, by + bh + 14); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = INK; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const size of [30, 22, 16]) {
+    ctx.font = size + 'px ' + FONT;
+    const lh = Math.round(size * 1.25), maxLines = Math.floor((bh - 10) / lh);
+    let lines = wrap(msg, bw - 24);
+    if (lines.length > maxLines) {
+      if (size !== 16) continue;
+      lines = lines.slice(0, maxLines);
+      lines[maxLines - 1] = fit(lines[maxLines - 1] + ' …', bw - 24);
+    }
+    const y0 = by + bh / 2 - (lines.length - 1) * lh / 2;
+    lines.forEach((l, i) => ctx.fillText(l, bx + bw / 2, y0 + i * lh));
+    break;
+  }
+  ctx.textAlign = 'left';
+  ctx.fillStyle = ACCENT; ctx.font = 'bold 16px ' + FONT;
+  ctx.fillText(fit('♥ ' + (name || 'Someone'), W - 70), 56, 153);
+}
+
+// photo: centre-cropped, with a white rounded caption bottom left
+function drawPhoto(name, msg) {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
   const s = Math.max(W / img.naturalWidth, H / img.naturalHeight) * zoom;
   const dw = img.naturalWidth * s, dh = img.naturalHeight * s;
   const mx = (dw - W) / 2, my = (dh - H) / 2;
@@ -106,28 +160,28 @@ function draw() {
   oy = Math.max(-my, Math.min(my, oy));
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, (W - dw) / 2 + ox, (H - dh) / 2 + oy, dw, dh);
+  const line = name && msg ? name + ': ' + msg : (msg || name);
+  if (!line) return;
+  ctx.font = '15px ' + FONT; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const t = fit(line, W - 32);
+  const ph = 26, px = 6, py = H - ph - 6;
+  box(px, py, ctx.measureText(t).width + 20, ph, 13, BUBBLE);
+  ctx.fillStyle = INK; ctx.fillText(t, px + 10, py + ph / 2 + 1);
 }
 
-function preview() {
+function draw() {
   const name = $('name').value.trim(), msg = $('msg').value.trim();
   $('count').textContent = $('msg').value.length + ' / ' + MAXMSG;
   $('empty').hidden = !!(img || msg);
-  // photo: caption strip like the board draws it
-  const line = name && msg ? name + ': ' + msg : (msg || name);
-  $('cap').hidden = !img || !line;
-  $('cap').textContent = line;
-  // text only: name on top, big text (small text if long)
-  $('txt').hidden = !!img || !msg;
-  $('txtName').textContent = name || 'New message';
-  $('txtMsg').textContent = msg;
-  $('txt').classList.toggle('small', msg.length > 100);
-  draw();
+  cv.classList.toggle('photo', !!img);
+  if (img) drawPhoto(name, msg);
+  else if (msg) drawCard(name, msg);
+  else { ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H); }
 }
 
 $('file').addEventListener('change', () => {
   const f = $('file').files[0];
   if (!f) return;
-  const url = URL.createObjectURL(f);
   const im = new Image();
   im.onload = () => {
     img = im; zoom = 1; ox = 0; oy = 0;
@@ -135,22 +189,22 @@ $('file').addEventListener('change', () => {
     $('zoomRow').hidden = false;
     $('clear').hidden = false;
     setStatus('');
-    preview();
+    draw();
   };
   im.onerror = () => setStatus("Couldn't open that photo. Try a JPEG or PNG.", true);
-  im.src = url;
+  im.src = URL.createObjectURL(f);
 });
 
 $('clear').addEventListener('click', () => {
   img = null; $('file').value = '';
   $('zoomRow').hidden = true; $('clear').hidden = true;
-  preview();
+  draw();
 });
 
 $('zoom').addEventListener('input', () => { zoom = +$('zoom').value; draw(); });
-['name', 'msg'].forEach(id => $(id).addEventListener('input', preview));
+['name', 'msg'].forEach(id => $(id).addEventListener('input', draw));
 
-// drag to reposition the crop
+// drag to reposition the photo
 let drag = null;
 cv.addEventListener('pointerdown', e => {
   if (!img) return;
@@ -172,31 +226,31 @@ function setStatus(text, err) {
   $('status').classList.toggle('err', !!err);
 }
 
+// the finished screen as a JPEG, small enough for one sheet cell
+function jpegBase64() {
+  for (const q of [0.85, 0.75, 0.65, 0.5, 0.4]) {
+    const b64 = cv.toDataURL('image/jpeg', q).split(',')[1];
+    if (b64.length <= MAX_B64) return b64;
+  }
+  return null;
+}
+
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('name').value.trim(), msg = $('msg').value.trim();
-  if (!img && !msg) return setStatus('Add a photo or a message first.', true);
+  if (!img && !msg) return setStatus('Write a message or add a photo first.', true);
   store.set('name', name);
-
-  const params = new URLSearchParams();
-  if (name) params.set('title', name);
-  let body;
-  if (img) {
-    draw();
-    const jpg = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
-    body = new Blob([jpg]);           // no content-type, keeps it a simple request
-    params.set('filename', 'photo.jpg');
-    if (msg) params.set('message', msg);
-  } else {
-    body = msg;
-  }
+  draw();
+  const image = jpegBase64();
+  if (!image) return setStatus("That photo is too detailed to send. Try zooming in.", true);
 
   $('send').disabled = true;
   setStatus('Sending…');
   try {
-    const res = await fetch('https://ntfy.sh/' + encodeURIComponent(TOPIC) + '?' + params, { method: 'POST', body });
-    if (!res.ok) throw new Error(res.status === 429 ? 'Too many sends, wait a bit.' : 'Server said ' + res.status);
-    setStatus(img ? 'Sent! (' + Math.round(body.size / 1024) + ' KB)' : 'Sent!');
+    const res = await fetch(MAILBOX_URL, { method: 'POST', body: JSON.stringify({ name, text: msg, image }) });
+    const out = await res.json();
+    if (!out.ok) throw new Error(out.error || 'not saved');
+    setStatus('Sent!');
     $('msg').value = '';
     $('clear').click();
   } catch (err) {
@@ -206,7 +260,7 @@ $('form').addEventListener('submit', async e => {
   }
 });
 
-preview();
+draw();
 }
 </script>
 </body>
