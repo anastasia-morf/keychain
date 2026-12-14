@@ -89,7 +89,7 @@ const store = {
   set(k, v){ try { localStorage.setItem(k, v); } catch {} }
 };
 // must match NTFY_TOPIC in settings.toml on the board
-const TOPIC = 'ana-keychain-change-this-x7q2';
+const TOPIC = 'ana-keychain';
 
 $('name').value = store.get('name');
 
